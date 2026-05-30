@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Air Transfer - نقل الصور بكف اليد</title>
+    
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; margin: 0; padding: 20px; }
+        .card { background: #1e293b; max-width: 500px; margin: 20px auto; padding: 20px; border-radius: 15px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.3); }
+        video { transform: scaleX(-1); border-radius: 10px; border: 3px solid #38bdf8; width: 100%; max-width: 400px; height: auto; background: #000; }
+        #status { font-size: 1.1rem; color: #f59e0b; font-weight: bold; margin: 15px 0; padding: 10px; border-radius: 8px; background: #334155; }
+        .preview-box { margin-top: 20px; }
+        img { max-width: 100%; max-height: 300px; border-radius: 10px; border: 3px dashed #10b981; display: none; margin: 10px auto; }
+        h1 { color: #38bdf8; }
+    </style>
+</head>
+<body>
+
+    <h1>نقل الصور بالإشارة 🖐️✨</h1>
+    <p>ارفَع إيدك قدام الكاميرا: (اقبض إيدك للَّقط) أو (افتح إيدك للاستلام)</p>
+
+    <div class="card">
+        <div id="status">جاري تهيئة النظام والاتصال بالسيرفر...</div>
+        <video id="webcam" autoplay playsinline></video>
+        
+        <div class="preview-box">
+            <h3>🌄 الصورة المستلمة عبر الهواء:</h3>
+            <img id="receivedImage" alt="المستقبل">
+        </div>
+    </div>
+
+    <canvas id="captureCanvas" width="640" height="480" style="display:none;"></canvas>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const statusDiv = document.getElementById('status');
+        const receivedImage = document.getElementById('receivedImage');
+        const canvas = document.getElementById('captureCanvas');
+        const ctx = canvas.getContext('2d');
+
+        let lastActionTime = 0; 
+
+        // ⚠️ تعديل أساسي: حط رابط الـ localtunnel اللي هيطلع من التيرمكس هنا
+        const serverUrl = "https://your-tunnel-subdomain.localtunnel.me"; 
+        
+        const socket = io(serverUrl);
+
+        socket.on('connect', () => {
+            statusDiv.innerText = "🔌 متصل بسيرفر Termux بنجاح! جاهز لقراءة الإشارات.";
+            statusDiv.style.color = "#10b981";
+        });
+
+        socket.on('connect_error', () => {
+            statusDiv.innerText = "❌ فشل الاتصال بالسيرفر. تأكد أن التيرمكس والرابط يعملان.";
+            statusDiv.style.color = "#ef4444";
+        });
+
+        socket.on('image_ready', () => {
+            statusDiv.innerText = "🔔 إشعار: توجد صورة في الهواء! افتح كف يدك على الجهاز الآخر لاستلامها.";
+            statusDiv.style.color = "#38bdf8";
+        });
+
+        socket.on('drop_image', (imageData) => {
+            receivedImage.src = imageData;
+            receivedImage.style.display = 'block';
+            statusDiv.innerText = "🎉 روعة! تم سحب الصورة وعرضها بنجاح.";
+            statusDiv.style.color = "#10b981";
+        });
+
+        socket.on('error_msg', (msg) => {
+            statusDiv.innerText = msg;
+            statusDiv.style.color = "#ef4444";
+        });
+
+        function captureAndSend() {
+            ctx.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.7); // ضغط 70% لسرعة النقل
+            socket.emit('capture_image', dataUrl);
+            statusDiv.innerText = "🚀 تم لقط الصورة وإرسالها للسيرفر!";
+            statusDiv.style.color = "#38bdf8";
+        }
+
+        // إعداد الذكاء الاصطناعي لتتبع اليد
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                const isFist = checkIfFist(landmarks);
+                const currentTime = Date.now();
+
+                if (currentTime - lastActionTime > 3000) { // انتظار 3 ثوانٍ بين الحركات منعاً للتكرار العشوائي
+                    if (isFist) {
+                        lastActionTime = currentTime;
+                        statusDiv.innerText = "✊ تم رصد (قبضة).. جاري لقط الصورة...";
+                        captureAndSend();
+                    } else if (checkIfOpenPalm(landmarks)) {
+                        lastActionTime = currentTime;
+                        statusDiv.innerText = "✋ تم رصد (كف مفتوح).. جاري طلب الصورة...";
+                        socket.emit('request_drop');
+                    }
+                }
+            }
+        });
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 640,
+            height: 480
+        });
+        camera.start();
+
+        function checkIfFist(lm) {
+            return (lm[8].y > lm[6].y && lm[12].y > lm[10].y && lm[16].y > lm[14].y && lm[20].y > lm[18].y);
+        }
+
+        function checkIfOpenPalm(lm) {
+            return (lm[8].y < lm[6].y && lm[12].y < lm[10].y && lm[16].y < lm[14].y && lm[20].y < lm[18].y);
+        }
+    </script>
+</body>
+</html>
+
